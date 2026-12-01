@@ -84,7 +84,9 @@ export default function Home() {
         <Section.Lede>
           A pnpm workspace. Install{" "}
           <code className="font-mono text-ink">@upflowi/core</code> plus one
-          transport; add a provider only for multipart transfers.
+          transport; add a provider only for multipart transfers, and{" "}
+          <code className="font-mono text-ink">@upflowi/react</code> if your app
+          is built with React.
         </Section.Lede>
         <PackageList>
           {packages.map((pkg) => (

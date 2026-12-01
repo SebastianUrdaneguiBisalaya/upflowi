@@ -1,0 +1,76 @@
+{
+  "name": "@upflowi/react",
+  "version": "0.0.0",
+  "description": "Headless React adapter for @upflowi/core: an app-wide upload store and hooks that keep uploads running across client-side navigations.",
+  "keywords": [
+    "upload",
+    "file-transfer",
+    "react",
+    "hooks",
+    "nextjs",
+    "typescript",
+    "esm",
+    "cjs"
+  ],
+  "license": "ISC",
+  "author": "Sebastian Marat Urdanegui Bisalaya <sebasurdanegui@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SebastianUrdaneguiBisalaya/upflowi.git",
+    "directory": "packages/react"
+  },
+  "homepage": "https://github.com/SebastianUrdaneguiBisalaya/upflowi/tree/main/packages/react#readme",
+  "bugs": "https://github.com/SebastianUrdaneguiBisalaya/upflowi/issues",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "test:watch": "vitest",
+    "prepublishOnly": "pnpm run typecheck && pnpm run test && pnpm run build"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.3.4"
+    }
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "peerDependencies": {
+    "@upflowi/core": "workspace:*",
+    "react": ">=18"
+  },
+  "devDependencies": {
+    "@testing-library/react": "16.3.3",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@upflowi/core": "workspace:*",
+    "happy-dom": "15.11.7",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tsup": "8.5.1",
+    "typescript": "5.7.3",
+    "vitest": "4.1.11"
+  }
+}

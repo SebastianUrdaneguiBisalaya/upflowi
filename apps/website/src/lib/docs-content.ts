@@ -20,9 +20,12 @@ pnpm add -E @upflowi/provider-http    # your own backend (VPS, internal API)
 
 # Add a store only if you want interrupted uploads to resume later:
 pnpm add -E @upflowi/store-indexeddb  # browser — survives a page reload
-pnpm add -E @upflowi/store-memory     # tests / short-lived Node scripts`,
+pnpm add -E @upflowi/store-memory     # tests / short-lived Node scripts
+
+# Building with React (an SPA, Next.js App Router)? Add the headless adapter:
+pnpm add -E @upflowi/react            # app-wide store + hooks, no UI`,
     description:
-      "@upflowi/core alone can't move a single byte — it has zero runtime dependencies and no idea what a transport or a provider even is. You always add exactly one transport package on top of it. A provider and a store are both optional, and independent of each other: add a provider when you need multipart (large files split into parts), add a store when you want an interrupted upload to resume later. A small file uploaded with no provider and no store still works fine.",
+      "@upflowi/core alone can't move a single byte — it has zero runtime dependencies and no idea what a transport or a provider even is. You always add exactly one transport package on top of it. A provider and a store are both optional, and independent of each other: add a provider when you need multipart (large files split into parts), add a store when you want an interrupted upload to resume later. A small file uploaded with no provider and no store still works fine. In a React app, @upflowi/react sits on top of all of this and replaces the manual createUploader/add/start calls with a store and hooks.",
     id: "install",
     title: "Which packages do I actually need?",
   },
@@ -488,6 +491,119 @@ uploader.start();`,
       "When the bucket itself should enforce limits — a content-length-range, an exact Content-Type — sign a presigned POST instead of a presigned PUT and pass its fields to add(). Core builds a multipart/form-data body (fields first, file last, since S3 ignores anything after the file) and sends it with POST; the transport never sets Content-Type, so the browser adds the boundary, and transport-xhr keeps reporting real progress. Any 2xx counts as success (S3 answers 204 by default). A 403 fails immediately as a non-retryable HttpError with S3's XML in error.body; a 5xx or 429 is retried with the same fields while the policy hasn't expired. fields only apply to single-request uploads — multipart through a provider is unchanged.",
     id: "presigned-post",
     title: "S3 presigned POST: let the bucket enforce size and type",
+  },
+  {
+    category: "React",
+    code: `// app/uploads-store.ts: a client module, created once at module level
+"use client";
+import { createUploadStore } from "@upflowi/react";
+import { createXhrTransport } from "@upflowi/transport-xhr";
+
+export const uploads = createUploadStore<{ workspaceId: string }, { assetId: string }>({
+  // Core UploaderConfig. The core uploader is created on the first add(),
+  // never at import time, so this module is safe to evaluate during SSR.
+  uploader: { concurrency: 3, transport: createXhrTransport() },
+
+  // 1. Sync, local. Return null to accept, or a code you translate yourself.
+  validate: (file) => (file.size > 50 * 1024 * 1024 ? "too_large" : null),
+
+  // 2. Runs once the file gets one of the 3 slots, right before its bytes move:
+  //    never more than 3 presign calls at once, and no URL expires in a queue.
+  prepare: async (file, { workspaceId }, { signal }) => {
+    const res = await fetch(\`/api/workspaces/\${workspaceId}/uploads\`, {
+      method: "POST",
+      body: JSON.stringify({ name: file.name, size: file.size, type: file.type }),
+      signal, // aborted if the user cancels while presigning
+    }).then((r) => r.json());
+    return {
+      fileId: res.assetId, // must be unique among uploads in flight
+      options: { url: res.url, fields: res.fields }, // core UploadOptions
+      meta: { assetId: res.assetId },
+    };
+  },
+
+  // 3. After the transfer; the item is "processing" meanwhile.
+  finalize: async (item) => {
+    await fetch(\`/api/assets/\${item.meta!.assetId}/confirm\`, { method: "POST" });
+  },
+
+  removeCompletedAfterMs: 3000,
+});
+
+// app/providers.tsx: mounted from the root layout, so it never unmounts
+"use client";
+import { UploadProvider } from "@upflowi/react";
+import { uploads } from "./uploads-store";
+
+export function Providers({ children }: { children: React.ReactNode }) {
+  return <UploadProvider store={uploads}>{children}</UploadProvider>;
+}`,
+    description:
+      "@upflowi/react is a headless adapter: it renders nothing and knows nothing about your app's text, routes or backend. createUploadStore builds a store that doesn't depend on React and owns one core Uploader. Each file goes validate → prepare → transfer → finalize. Create the store at module level and mount <UploadProvider> in a persistent layout. Uploads then belong to the store, not to the component that started them, so they keep running while the user moves between pages. They stop only on cancel, remove, cancelAll, destroy, or when the provider unmounts. Closing or reloading the tab does stop them; useWarnBeforeUnload asks for confirmation first.",
+    id: "react-store",
+    title: "React: uploads that survive navigation",
+  },
+  {
+    category: "React",
+    code: `"use client";
+import {
+  useUploadActions, useUploadEvents, useUploadItem,
+  useUploads, useUploadSummary, useWarnBeforeUnload,
+} from "@upflowi/react";
+
+// Any page. Stable references; calling it doesn't subscribe to updates.
+const { add, cancel, retry, remove, clear, cancelAll, pause, resume } =
+  useUploadActions<{ workspaceId: string }>();
+<input type="file" multiple onChange={(e) => add(e.target.files!, { workspaceId })} />;
+
+// Re-renders only when the selected value changes (shallow equality), so an
+// inline filter is fine: progress on other items doesn't re-render this.
+const failed = useUploads((s) => s.items.filter((i) => i.state === "failed"));
+
+// One item, or null once it's removed.
+const item = useUploadItem(id); // { state, percent, uploadedBytes, error, meta, ... }
+
+// A global progress bar over the active items.
+const { active, percent } = useUploadSummary();
+
+// Toasts from a component that never called add(). One onBatchSettled per
+// wave of work: add 2 files, add 2 more while they upload → "4 uploaded".
+useUploadEvents({
+  onItemFailed: (item, error) => toast.error(\`\${item.name}: \${error.code}\`),
+  onBatchSettled: ({ succeeded, failed, cancelled }) =>
+    toast(\`\${succeeded} uploaded\`),
+});
+
+useWarnBeforeUnload(); // browser prompt while anything is active`,
+    description:
+      "The hooks read the store's snapshot with useSyncExternalStore. Every item is immutable: a change produces a new object and unchanged items keep their identity, so selectors re-render only the components that need it. Item states are queued → preparing → uploading ⇄ paused → processing → done, plus failed and cancelled. A file waits in queued until it gets one of the concurrency slots. Progress notifications are throttled (progressThrottleMs, 100 ms by default). <UploadProvider config={...}> is the alternative to a module-level store: it creates the store once and destroys it on unmount, and it's safe under StrictMode.",
+    id: "react-hooks",
+    title: "React hooks: actions, selectors, events",
+  },
+  {
+    category: "React",
+    code: `import { HttpError } from "@upflowi/core";
+import { ItemUploadError, type UploadItemError } from "@upflowi/react";
+
+function messageFor(error: UploadItemError): string {
+  switch (error.code) {
+    case "validation_failed": // ItemValidationError, error.reason = what validate returned
+    case "prepare_failed":    // ItemPrepareError, cause = what prepare threw/returned
+    case "duplicate_file_id": // ItemDuplicateFileIdError, prepare returned an id still in flight
+    case "upload_failed":     // ItemUploadError, cause = the core UploadError
+    case "finalize_failed":   // ItemFinalizeError, cause = what finalize threw
+    case "cancelled":         // ItemCancelledError
+      return t(\`upload.\${error.code}\`); // your own text: the package ships none
+  }
+}
+
+if (item.error instanceof ItemUploadError && item.error.cause instanceof HttpError) {
+  console.log(item.error.cause.status, item.error.cause.body);
+}`,
+    description:
+      "Every failed or cancelled item carries an UploadItemError with a machine-readable code and the original error in cause. duplicate_file_id is a bug in prepare, not a network failure: prepare must return a fileId that's unique among the uploads in flight. retry(id) puts a failed item back in the queue, where it re-runs validate and then prepare once a slot frees. Exceptions thrown by your callbacks are swallowed so they can't break the store.",
+    id: "react-errors",
+    title: "React: typed item errors",
   },
   {
     category: "Compatibility",

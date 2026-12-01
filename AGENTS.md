@@ -145,7 +145,7 @@ pnpm run test          # vitest run across every package
 pnpm run build         # tsup across every package — confirms it actually bundles
 ```
 
-To scope any of these to a single package, target it directly, e.g. `pnpm --filter ./packages/core run typecheck` (swap the path for `transport-fetch`, `transport-xhr`, `provider-s3`, `provider-r2`, `provider-http`, or a package added later).
+To scope any of these to a single package, target it directly, e.g. `pnpm --filter ./packages/core run typecheck` (swap the path for `transport-fetch`, `transport-xhr`, `provider-s3`, `provider-r2`, `provider-http`, `react`, or a package added later).
 
 Notes:
 - `pnpm run lint:fix` before `typecheck`/`test` so formatting noise never masks a real diff in review.
@@ -291,6 +291,7 @@ packages/
   provider-r2/                   # @upflowi/provider-r2 — Cloudflare R2 multipart provider
   store-memory/                  # @upflowi/store-memory — in-memory UploadStore
   store-indexeddb/               # @upflowi/store-indexeddb — browser IndexedDB UploadStore
+  react/                         # @upflowi/react — headless React adapter: UploadsStore + provider + hooks
 pnpm-workspace.yaml
 ```
 
@@ -366,6 +367,8 @@ Retry policy (`retry.ts`) must classify errors into retryable vs. permanent befo
 
 ## 9. Explicitly out of scope (do not build without an explicit ask)
 
-UI, file picker, drag & drop, dashboard, React components, authentication, a backend service, a mandatory database, image processing, automatic compression, CDN integration, file sharing, and TUS protocol support are all out of scope for this SDK. If a task looks like it needs one of these, flag it rather than building it into `packages/core` or a provider package.
+UI, file picker, drag & drop, dashboard, styled/visual components, authentication, a backend service, a mandatory database, image processing, automatic compression, CDN integration, file sharing, and TUS protocol support are all out of scope for this SDK. If a task looks like it needs one of these, flag it rather than building it into `packages/core` or a provider package.
+
+**Headless framework adapters are in scope.** `@upflowi/react` (`packages/react`) is the reference: a separate package that peer-depends on `@upflowi/core` and `react`. It exposes state, actions and events (a store, a context provider, hooks) and renders no UI. It carries no styles, text, i18n or app-specific behavior, and it adds no dependencies beyond its peers. An adapter for another framework follows the same rules in its own package. It never becomes a dependency of `packages/core`.
 
 This section is specific to upflowi. Sections 1-10 above remain the reusable, generic part of this template for any Node.js + TypeScript + tsup library.

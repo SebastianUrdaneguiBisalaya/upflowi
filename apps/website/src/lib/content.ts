@@ -39,6 +39,11 @@ export const packages = [
     name: "@upflowi/store-indexeddb",
     note: "Browser UploadStore backed by IndexedDB.",
   },
+  {
+    install: "pnpm add -E @upflowi/react",
+    name: "@upflowi/react",
+    note: "Headless React hooks. Uploads survive navigation.",
+  },
 ] as const;
 
 export const definitions: Array<{
@@ -46,7 +51,7 @@ export const definitions: Array<{
   body: string;
 }> = [
   {
-    body: "No file picker, no dashboard, no React components. The engine, and nothing you didn't ask for.",
+    body: "No file picker, no dashboard, no styled components. Even the React adapter ships hooks, not UI.",
     term: "Headless",
   },
   {
@@ -167,6 +172,32 @@ const provider = createHttpProvider({
     label: "Custom backend",
     summary:
       "Not S3/R2-compatible? @upflowi/provider-http speaks a small JSON convention.",
+  },
+  {
+    code: `"use client";
+import { createUploadStore, useUploadActions, useUploadEvents } from "@upflowi/react";
+import { createXhrTransport } from "@upflowi/transport-xhr";
+
+// Module level: outlives every page. Mount <UploadProvider store={uploads}>
+// in your root layout and uploads keep going while the user navigates.
+export const uploads = createUploadStore<{ workspaceId: string }>({
+  uploader: { concurrency: 3, transport: createXhrTransport() },
+  prepare: async (file, { workspaceId }, { signal }) => {
+    const res = await presign(workspaceId, file, signal); // your backend
+    return { fileId: res.key, options: { url: res.url, fields: res.fields } };
+  },
+});
+
+// Any page — it can unmount mid-upload:
+const { add } = useUploadActions<{ workspaceId: string }>();
+<input type="file" multiple onChange={(e) => add(e.target.files!, { workspaceId })} />;
+
+// Anywhere else:
+useUploadEvents({ onBatchSettled: ({ succeeded }) => toast(\`\${succeeded} uploaded\`) });`,
+    id: "react",
+    label: "React",
+    summary:
+      "An app-wide store and hooks. Uploads survive client-side navigation.",
   },
 ];
 
