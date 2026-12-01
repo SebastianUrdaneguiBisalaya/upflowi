@@ -1,6 +1,6 @@
 {
   "name": "@upflowi/react",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Headless React adapter for @upflowi/core: an app-wide upload store and hooks that keep uploads running across client-side navigations.",
   "keywords": [
     "upload",
