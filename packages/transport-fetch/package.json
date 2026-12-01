@@ -1,6 +1,6 @@
 {
   "name": "@upflowi/transport-fetch",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "upflowi transport backed by the standard Fetch API. Works in any environment exposing global fetch (modern browsers, Node.js 18+).",
   "keywords": [
     "upload",
