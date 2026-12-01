@@ -150,6 +150,62 @@ app.post("/api/s3-presign", async (req, res) => {
 
 Swap `@upflowi/provider-s3` for `@upflowi/provider-r2` to target Cloudflare R2 instead — the client code above doesn't change, only how your backend signs URLs.
 
+### Single-request upload to S3 with a presigned POST
+
+When you want the bucket itself to enforce limits — a `content-length-range`, an exact `Content-Type` — sign a **presigned POST** on your backend and pass its `fields` to `add()`. upflowi then sends a `multipart/form-data` `POST` with every signed field first, in order, and the file last (S3 ignores anything after the file field), so S3 rejects an oversized or mistyped file on its own. No `provider` is involved: it's one request, with real progress (use `@upflowi/transport-xhr`), cancellation, and retries.
+
+```ts
+// client
+import { createUploader, HttpError } from "@upflowi/core";
+import { createXhrTransport } from "@upflowi/transport-xhr";
+
+const presigned = await fetch("/api/s3-presign-post", { method: "POST" }).then((r) => r.json()); // { url, fields }
+
+const uploader = createUploader({ transport: createXhrTransport() });
+
+const upload = uploader.add({
+  source: { fileId: file.name, size: file.size, read: async () => file },
+  options: {
+    url: presigned.url,       // the bucket URL
+    method: "POST",           // the default when `fields` is set
+    fields: presigned.fields, // the signed fields from your backend
+    // fileFieldName: "file", // the default
+  },
+});
+
+upload.on("progress", (p) => setPercent(p.percent));
+upload.on("failed", ({ error }) => {
+  if (error instanceof HttpError && error.status === 403) {
+    console.error(error.body); // S3's XML error, e.g. <Code>EntityTooLarge</Code>
+  }
+});
+uploader.start();
+```
+
+```ts
+// backend (any framework)
+import { S3Client } from "@aws-sdk/client-s3";
+import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
+
+const s3 = new S3Client({ region: "us-east-1" });
+
+app.post("/api/s3-presign-post", async (req, res) => {
+  const { url, fields } = await createPresignedPost(s3, {
+    Bucket: "my-bucket",
+    Key: `uploads/${crypto.randomUUID()}.png`,
+    Conditions: [
+      ["content-length-range", 1, 5 * 1024 * 1024], // 1 byte – 5 MiB, enforced by S3
+      ["eq", "$Content-Type", "image/png"],
+    ],
+    Fields: { "Content-Type": "image/png" },
+    Expires: 600,
+  });
+  res.json({ url, fields });
+});
+```
+
+Any `2xx` counts as success (S3 answers `204 No Content` by default, or `200`/`201` per `success_action_status`). A `403` (`EntityTooLarge`, `AccessDenied`, an expired policy, ...) fails immediately as a non-retryable `HttpError` whose `body` holds S3's XML error; a `5xx`/`429` is retried with the same fields, which stays valid until the policy expires. `fields` only apply to single-request uploads — multipart uploads through a `provider` are unaffected.
+
 ### Choosing a `fileId`
 
 `fileId` must be unique among files the `Uploader` is currently tracking: `add()` throws `UploadValidationError` if you reuse one while its upload is still queued or uploading. Once an upload reaches `completed`, `failed`, or `cancelled`, its `fileId` is freed and can be reused — `@upflowi/core` never generates one for you, since only your app knows whether a given upload needs to survive a reload.
@@ -309,7 +365,7 @@ upload.on("failed", ({ error }) => {
   } else if (error instanceof ProviderError) {
     // S3/R2/your backend rejected the operation — error.providerCode
   } else if (error instanceof HttpError) {
-    // a non-2xx response — error.status
+    // a non-2xx response — error.status, error.body (e.g. S3's XML error document)
   } else if (error instanceof NetworkError) {
     // no response was received at all
   } else if (error instanceof UploadValidationError) {

@@ -12,8 +12,13 @@ export type XhrTransportConfig = {
   createXhr?: () => XMLHttpRequest;
 };
 
+function isFormData(body: TransportRequest["body"]): body is FormData {
+  return typeof FormData !== "undefined" && body instanceof FormData;
+}
+
 /**
  * Normalizes a {@link TransportRequest} body into a value `XMLHttpRequest.send` accepts.
+ * `FormData` is passed through untouched so the browser sets `Content-Type` with its boundary.
  * `ArrayBufferView` is copied into a fresh `Uint8Array` backed by a plain `ArrayBuffer`, since
  * `TransportRequestBody` allows any `ArrayBufferView` (including one backed by a
  * `SharedArrayBuffer`), which `XMLHttpRequestBodyInit` does not accept.
@@ -27,7 +32,8 @@ function toXhrBody(
   if (
     typeof body === "string" ||
     body instanceof Blob ||
-    body instanceof ArrayBuffer
+    body instanceof ArrayBuffer ||
+    isFormData(body)
   ) {
     return body;
   }
@@ -74,7 +80,12 @@ export function createXhrTransport(
         xhr.open(request.method, request.url, true);
 
         if (request.headers) {
+          const formBody = isFormData(request.body);
           for (const [key, value] of Object.entries(request.headers)) {
+            // Never override the multipart boundary the browser generates for a FormData body.
+            if (formBody && key.toLowerCase() === "content-type") {
+              continue;
+            }
             xhr.setRequestHeader(key, value);
           }
         }

@@ -1115,3 +1115,690 @@ describe("createUploader — resume idempotency via UploadStore", () => {
     expect(store.records.has("resumable-file")).toBe(false);
   });
 });
+
+describe("createUploader — single-request form upload (presigned POST)", () => {
+  type Captured = {
+    readonly requests: TransportRequest[];
+    readonly transport: UploadTransport;
+  };
+
+  function createRecordingTransport(
+    responses: ReadonlyArray<Pick<TransportResponse, "status" | "body">>,
+    onSend?: (request: TransportRequest) => void,
+  ): Captured {
+    const requests: TransportRequest[] = [];
+    let index = 0;
+    return {
+      requests,
+      transport: {
+        send: async (request) => {
+          requests.push(request);
+          onSend?.(request);
+          const next = responses[Math.min(index, responses.length - 1)];
+          index += 1;
+          return {
+            body: next?.body ?? "",
+            headers: {},
+            status: next?.status ?? 204,
+          };
+        },
+      },
+    };
+  }
+
+  const presignedFields = {
+    "Content-Type": "image/png",
+    key: "uploads/avatar.png",
+    Policy: "base64-policy",
+    "X-Amz-Signature": "signature",
+  } as const;
+
+  async function runToSettled(
+    upload: ReturnType<ReturnType<typeof createUploader>["add"]>,
+  ): Promise<void> {
+    await waitFor(
+      () => upload.status === "completed" || upload.status === "failed",
+    );
+  }
+
+  it("POSTs a FormData with every field in order and the file last, without a Content-Type header", async () => {
+    const { requests, transport } = createRecordingTransport([
+      {
+        body: "",
+        status: 204,
+      },
+    ]);
+    const uploader = createUploader({
+      transport,
+    });
+    const upload = uploader.add({
+      options: {
+        fields: presignedFields,
+        url: "https://bucket.example.test/",
+      },
+      source: {
+        fileId: "avatar.png",
+        read: async () =>
+          new Uint8Array([
+            1,
+            2,
+            3,
+          ]),
+        size: 3,
+      },
+    });
+    uploader.start();
+    await runToSettled(upload);
+
+    expect(upload.status).toBe("completed");
+    expect(requests).toHaveLength(1);
+    const request = requests[0];
+    expect(request?.method).toBe("POST");
+    expect(request?.url).toBe("https://bucket.example.test/");
+    expect(request?.headers).toBeUndefined();
+    expect(request?.body).toBeInstanceOf(FormData);
+
+    const form = request?.body as FormData;
+    const names = [
+      ...form.keys(),
+    ];
+    expect(names).toEqual([
+      ...Object.keys(presignedFields),
+      "file",
+    ]);
+    for (const [name, value] of Object.entries(presignedFields)) {
+      expect(form.get(name)).toBe(value);
+    }
+    const file = form.get("file");
+    expect(file).toBeInstanceOf(Blob);
+    expect((file as File).name).toBe("avatar.png");
+    expect(new Uint8Array(await (file as Blob).arrayBuffer())).toEqual(
+      new Uint8Array([
+        1,
+        2,
+        3,
+      ]),
+    );
+  });
+
+  it("uses fileFieldName and keeps a File's own name", async () => {
+    const { requests, transport } = createRecordingTransport([
+      {
+        body: "",
+        status: 201,
+      },
+    ]);
+    const uploader = createUploader({
+      transport,
+    });
+    const source = new File(
+      [
+        "hello",
+      ],
+      "original.txt",
+    );
+    const upload = uploader.add({
+      options: {
+        fields: {
+          key: "k",
+        },
+        fileFieldName: "upload",
+        method: "POST",
+        url: "https://bucket.example.test/",
+      },
+      source: {
+        fileId: "renamed",
+        read: async () => source,
+        size: source.size,
+      },
+    });
+    uploader.start();
+    await runToSettled(upload);
+
+    expect(upload.status).toBe("completed");
+    const form = requests[0]?.body as FormData;
+    expect([
+      ...form.keys(),
+    ]).toEqual([
+      "key",
+      "upload",
+    ]);
+    expect((form.get("upload") as File).name).toBe("original.txt");
+  });
+
+  it("keeps the raw-body PUT behavior when neither fields nor method are set", async () => {
+    const { requests, transport } = createRecordingTransport([
+      {
+        body: "",
+        status: 200,
+      },
+    ]);
+    const uploader = createUploader({
+      transport,
+    });
+    const bytes = new Uint8Array([
+      9,
+      9,
+    ]);
+    const upload = uploader.add({
+      options: {
+        url: "https://example.test/put",
+      },
+      source: {
+        fileId: "put",
+        read: async () => bytes,
+        size: 2,
+      },
+    });
+    uploader.start();
+    await runToSettled(upload);
+
+    expect(requests[0]?.method).toBe("PUT");
+    expect(requests[0]?.body).toBe(bytes);
+  });
+
+  it("sends a raw body with POST when method is POST but no fields are set", async () => {
+    const { requests, transport } = createRecordingTransport([
+      {
+        body: "",
+        status: 200,
+      },
+    ]);
+    const uploader = createUploader({
+      transport,
+    });
+    const upload = uploader.add({
+      options: {
+        method: "POST",
+        url: "https://example.test/post",
+      },
+      source: createSource("raw-post", 4),
+    });
+    uploader.start();
+    await runToSettled(upload);
+
+    expect(requests[0]?.method).toBe("POST");
+    expect(requests[0]?.body).toBeInstanceOf(Uint8Array);
+  });
+
+  it("rejects fields combined with method PUT before any request", async () => {
+    const { requests, transport } = createRecordingTransport([]);
+    const uploader = createUploader({
+      transport,
+    });
+    const upload = uploader.add({
+      options: {
+        fields: presignedFields,
+        method: "PUT",
+        url: "https://bucket.example.test/",
+      },
+      source: createSource("bad-method", 4),
+    });
+    let capturedError: unknown;
+    upload.on("failed", ({ error }) => {
+      capturedError = error;
+    });
+    uploader.start();
+    await runToSettled(upload);
+
+    expect(capturedError).toBeInstanceOf(UploadValidationError);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("encodes string and ArrayBuffer sources as the file part", async () => {
+    for (const body of [
+      "text",
+      new Uint8Array([
+        1,
+        2,
+      ]).buffer,
+    ]) {
+      const { requests, transport } = createRecordingTransport([
+        {
+          body: "",
+          status: 204,
+        },
+      ]);
+      const uploader = createUploader({
+        transport,
+      });
+      const upload = uploader.add({
+        options: {
+          fields: {},
+          url: "https://bucket.example.test/",
+        },
+        source: {
+          fileId: "encoded",
+          read: async () => body,
+          size: 4,
+        },
+      });
+      uploader.start();
+      await runToSettled(upload);
+      const form = requests[0]?.body;
+      expect(form).toBeInstanceOf(FormData);
+      expect((form as FormData).get("file")).toBeInstanceOf(Blob);
+    }
+  });
+
+  it("fails a 403 with an HttpError carrying the body, without retrying", async () => {
+    const xml =
+      "<Error><Code>EntityTooLarge</Code><Message>Too large</Message></Error>";
+    const { requests, transport } = createRecordingTransport([
+      {
+        body: xml,
+        status: 403,
+      },
+    ]);
+    const uploader = createUploader({
+      retry: {
+        initialDelayMs: 1,
+        jitter: false,
+        maxAttempts: 3,
+      },
+      transport,
+    });
+    const upload = uploader.add({
+      options: {
+        fields: presignedFields,
+        url: "https://bucket.example.test/",
+      },
+      source: createSource("too-large", 10),
+    });
+    let capturedError: unknown;
+    upload.on("failed", ({ error }) => {
+      capturedError = error;
+    });
+    uploader.start();
+    await runToSettled(upload);
+
+    expect(requests).toHaveLength(1);
+    expect(capturedError).toBeInstanceOf(HttpError);
+    expect((capturedError as HttpError).status).toBe(403);
+    expect((capturedError as HttpError).retryable).toBe(false);
+    expect((capturedError as HttpError).body).toBe(xml);
+  });
+
+  it("retries a 5xx with the same fields and succeeds", async () => {
+    const { requests, transport } = createRecordingTransport([
+      {
+        body: "",
+        status: 503,
+      },
+      {
+        body: "",
+        status: 204,
+      },
+    ]);
+    const uploader = createUploader({
+      retry: {
+        initialDelayMs: 1,
+        jitter: false,
+        maxAttempts: 3,
+      },
+      transport,
+    });
+    const upload = uploader.add({
+      options: {
+        fields: presignedFields,
+        url: "https://bucket.example.test/",
+      },
+      source: createSource("flaky", 10),
+    });
+    const retries: number[] = [];
+    upload.on("retry", ({ attempt }) => retries.push(attempt));
+    uploader.start();
+    await runToSettled(upload);
+
+    expect(upload.status).toBe("completed");
+    expect(retries).toEqual([
+      1,
+    ]);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.body).toBe(requests[0]?.body);
+  });
+
+  it("reports form-upload progress relative to the file size", async () => {
+    const { transport } = createRecordingTransport(
+      [
+        {
+          body: "",
+          status: 204,
+        },
+      ],
+      (request) => {
+        request.onProgress?.({
+          loadedBytes: 0,
+          totalBytes: 0,
+        });
+        request.onProgress?.({
+          loadedBytes: 150,
+          totalBytes: 300,
+        });
+        request.onProgress?.({
+          loadedBytes: 300,
+          totalBytes: 300,
+        });
+      },
+    );
+    const uploader = createUploader({
+      transport,
+    });
+    const upload = uploader.add({
+      options: {
+        fields: presignedFields,
+        url: "https://bucket.example.test/",
+      },
+      source: createSource("progress", 100),
+    });
+    const events: FileProgress[] = [];
+    upload.on("progress", (payload) => events.push(payload));
+    uploader.start();
+    await runToSettled(upload);
+
+    expect(
+      events.map((event) => [
+        event.loadedBytes,
+        event.totalBytes,
+      ]),
+    ).toEqual([
+      [
+        0,
+        100,
+      ],
+      [
+        50,
+        100,
+      ],
+      [
+        100,
+        100,
+      ],
+    ]);
+  });
+});
+
+describe("createUploader — single-request retry semantics", () => {
+  const fastRetry = {
+    initialDelayMs: 1,
+    jitter: false,
+    maxAttempts: 3,
+  };
+
+  function createStatusTransport(statuses: readonly number[]): {
+    readonly bodies: Array<TransportRequest["body"]>;
+    readonly transport: UploadTransport;
+  } {
+    const bodies: Array<TransportRequest["body"]> = [];
+    return {
+      bodies,
+      transport: {
+        send: async (request) => {
+          bodies.push(request.body);
+          const status =
+            statuses[Math.min(bodies.length - 1, statuses.length - 1)] ?? 200;
+          return {
+            body: "",
+            headers: {},
+            status,
+          };
+        },
+      },
+    };
+  }
+
+  for (const status of [
+    400,
+    401,
+    403,
+    404,
+    413,
+  ]) {
+    it(`does not retry a ${status} response`, async () => {
+      const { bodies, transport } = createStatusTransport([
+        status,
+        200,
+      ]);
+      const uploader = createUploader({
+        retry: fastRetry,
+        transport,
+      });
+      const upload = uploader.add({
+        options: {
+          fields: {
+            key: "k",
+          },
+          url: "https://bucket.example.test/",
+        },
+        source: createSource(`status-${status}`, 10),
+      });
+      let capturedError: unknown;
+      upload.on("failed", ({ error }) => {
+        capturedError = error;
+      });
+      uploader.start();
+      await waitFor(() => upload.status === "failed");
+
+      expect(bodies).toHaveLength(1);
+      expect(capturedError).toBeInstanceOf(HttpError);
+      expect((capturedError as HttpError).status).toBe(status);
+    });
+  }
+
+  for (const status of [
+    429,
+    500,
+    502,
+    503,
+  ]) {
+    it(`retries a ${status} response per RetryConfig`, async () => {
+      const { bodies, transport } = createStatusTransport([
+        status,
+        200,
+      ]);
+      const uploader = createUploader({
+        retry: fastRetry,
+        transport,
+      });
+      const upload = uploader.add({
+        options: {
+          url: "https://example.test/put",
+        },
+        source: createSource(`retry-${status}`, 10),
+      });
+      uploader.start();
+      await waitFor(() => upload.status === "completed");
+
+      expect(bodies).toHaveLength(2);
+    });
+  }
+
+  it("fails with the last HttpError once maxAttempts is exhausted", async () => {
+    const { bodies, transport } = createStatusTransport([
+      503,
+    ]);
+    const uploader = createUploader({
+      retry: fastRetry,
+      transport,
+    });
+    const upload = uploader.add({
+      options: {
+        url: "https://example.test/put",
+      },
+      source: createSource("exhausted", 10),
+    });
+    let capturedError: unknown;
+    upload.on("failed", ({ error }) => {
+      capturedError = error;
+    });
+    uploader.start();
+    await waitFor(() => upload.status === "failed");
+
+    expect(bodies).toHaveLength(3);
+    expect((capturedError as HttpError).status).toBe(503);
+  });
+
+  it("re-sends the full FormData body, file included, on every attempt", async () => {
+    const { bodies, transport } = createStatusTransport([
+      500,
+      500,
+      204,
+    ]);
+    const uploader = createUploader({
+      retry: fastRetry,
+      transport,
+    });
+    const upload = uploader.add({
+      options: {
+        fields: {
+          key: "k",
+          Policy: "p",
+        },
+        url: "https://bucket.example.test/",
+      },
+      source: {
+        fileId: "resend-form",
+        read: async () =>
+          new Blob([
+            "file-bytes",
+          ]),
+        size: 10,
+      },
+    });
+    uploader.start();
+    await waitFor(() => upload.status === "completed");
+
+    expect(bodies).toHaveLength(3);
+    for (const body of bodies) {
+      expect(body).toBeInstanceOf(FormData);
+      const form = body as FormData;
+      expect([
+        ...form.keys(),
+      ]).toEqual([
+        "key",
+        "Policy",
+        "file",
+      ]);
+      expect(await (form.get("file") as Blob).text()).toBe("file-bytes");
+    }
+  });
+
+  it("re-sends the full Blob body on every attempt of a raw PUT", async () => {
+    const { bodies, transport } = createStatusTransport([
+      502,
+      200,
+    ]);
+    const uploader = createUploader({
+      retry: fastRetry,
+      transport,
+    });
+    const upload = uploader.add({
+      options: {
+        url: "https://example.test/put",
+      },
+      source: {
+        fileId: "resend-blob",
+        read: async () =>
+          new Blob([
+            "0123456789",
+          ]),
+        size: 10,
+      },
+    });
+    uploader.start();
+    await waitFor(() => upload.status === "completed");
+
+    expect(bodies).toHaveLength(2);
+    for (const body of bodies) {
+      expect(await (body as Blob).text()).toBe("0123456789");
+    }
+  });
+
+  it("stops retrying when cancelled during the backoff delay", async () => {
+    const { bodies, transport } = createStatusTransport([
+      503,
+    ]);
+    const uploader = createUploader({
+      retry: {
+        initialDelayMs: 10_000,
+        jitter: false,
+        maxAttempts: 5,
+      },
+      transport,
+    });
+    const upload = uploader.add({
+      options: {
+        fields: {
+          key: "k",
+        },
+        url: "https://bucket.example.test/",
+      },
+      source: createSource("cancel-in-backoff", 10),
+    });
+    upload.on("retry", () => upload.cancel());
+    uploader.start();
+    await waitFor(() => upload.status === "cancelled");
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(bodies).toHaveLength(1);
+  });
+
+  it("holds retries while paused and continues them after resume", async () => {
+    const { bodies, transport } = createStatusTransport([
+      503,
+      204,
+    ]);
+    const uploader = createUploader({
+      retry: {
+        initialDelayMs: 5,
+        jitter: false,
+        maxAttempts: 3,
+      },
+      transport,
+    });
+    const upload = uploader.add({
+      options: {
+        url: "https://example.test/put",
+      },
+      source: createSource("pause-in-backoff", 10),
+    });
+    upload.on("retry", () => upload.pause());
+    uploader.start();
+    await waitFor(() => upload.status === "paused");
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(bodies).toHaveLength(1);
+
+    upload.resume();
+    await waitFor(() => upload.status === "completed");
+    expect(bodies).toHaveLength(2);
+  });
+
+  it("stops retrying when cancelled while paused between attempts", async () => {
+    const { bodies, transport } = createStatusTransport([
+      503,
+    ]);
+    const uploader = createUploader({
+      retry: {
+        initialDelayMs: 5,
+        jitter: false,
+        maxAttempts: 5,
+      },
+      transport,
+    });
+    const upload = uploader.add({
+      options: {
+        url: "https://example.test/put",
+      },
+      source: createSource("cancel-while-paused", 10),
+    });
+    upload.on("retry", () => upload.pause());
+    uploader.start();
+    await waitFor(() => upload.status === "paused");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    upload.cancel();
+    await waitFor(() => upload.status === "cancelled");
+    expect(bodies).toHaveLength(1);
+  });
+});

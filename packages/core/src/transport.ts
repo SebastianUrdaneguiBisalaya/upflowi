@@ -1,9 +1,18 @@
-/** The body accepted by a {@link UploadTransport} request. */
-export type TransportRequestBody =
-  | string
-  | ArrayBuffer
-  | ArrayBufferView
-  | Blob;
+/**
+ * Raw file bytes, in any of the shapes core accepts from an `UploadSource` and hands to a
+ * `StorageProvider` for a part. Never a `FormData`: form encoding is a request-level concern core
+ * applies itself (see {@link TransportRequestBody}).
+ */
+export type UploadBody = string | ArrayBuffer | ArrayBufferView | Blob;
+
+/**
+ * The body accepted by a {@link UploadTransport} request.
+ *
+ * `FormData` is only ever sent by core for a single-request upload that sets
+ * `UploadOptions.fields` (e.g. an S3 presigned POST). A transport must pass it through
+ * untouched and must not set `Content-Type` itself, so the runtime can add the multipart boundary.
+ */
+export type TransportRequestBody = UploadBody | FormData;
 
 /** A single progress tick reported by a transport while a request is in flight. */
 export type TransportProgressEvent = {

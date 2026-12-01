@@ -15,6 +15,20 @@ const uploader = createUploader({
 });
 ```
 
+### With an S3 presigned POST
+
+`transport-xhr` sends the `FormData` core builds from `UploadOptions.fields` straight to `xhr.send`, never setting `Content-Type` itself (the browser adds the multipart boundary), and keeps reporting real upload progress:
+
+```ts
+const upload = uploader.add({
+  source: { fileId: file.name, size: file.size, read: async () => file },
+  options: { url: presigned.url, method: "POST", fields: presigned.fields },
+});
+
+upload.on("progress", (p) => setPercent(p.percent));
+uploader.start();
+```
+
 ## When to use this vs. `@upflowi/transport-fetch`
 
 - **`@upflowi/transport-xhr`** — browser-only. Reports upload progress via `xhr.upload`'s `progress` event, giving smoother, more granular progress updates than Fetch can.

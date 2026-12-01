@@ -147,3 +147,60 @@ describe("createFetchTransport", () => {
     ).rejects.toBeInstanceOf(AbortError);
   });
 });
+
+describe("createFetchTransport — FormData bodies", () => {
+  it("passes FormData through as the body, drops Content-Type, and reports its approximate size", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 204,
+        }),
+    );
+    const transport = createFetchTransport({
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    const form = new FormData();
+    form.append("key", "abc");
+    form.append(
+      "file",
+      new Blob([
+        "12345",
+      ]),
+      "a.bin",
+    );
+
+    const events: Array<{
+      loadedBytes: number;
+      totalBytes: number;
+    }> = [];
+    const response = await transport.send({
+      body: form,
+      headers: {
+        "content-type": "multipart/form-data",
+        "x-custom": "1",
+      },
+      method: "POST",
+      onProgress: (event) => events.push(event),
+      url: "https://bucket.example.test/",
+    });
+
+    expect(response.status).toBe(204);
+    expect(fetchMock).toHaveBeenCalledWith("https://bucket.example.test/", {
+      body: form,
+      headers: {
+        "x-custom": "1",
+      },
+      method: "POST",
+    });
+    expect(events).toEqual([
+      {
+        loadedBytes: 0,
+        totalBytes: 8,
+      },
+      {
+        loadedBytes: 8,
+        totalBytes: 8,
+      },
+    ]);
+  });
+});

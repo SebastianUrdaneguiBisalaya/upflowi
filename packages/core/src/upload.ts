@@ -24,7 +24,7 @@ import { delay, evaluateRetry, type RetryConfig } from "./retry.js";
 import type { Scheduler } from "./scheduler.js";
 import { assertTransition, type UploadStatus } from "./state-machine.js";
 import type { StoredUploadRecord, UploadStore } from "./store.js";
-import type { TransportRequestBody, UploadTransport } from "./transport.js";
+import type { UploadBody, UploadTransport } from "./transport.js";
 
 /** A provider- and transport-agnostic byte source for a single file. */
 export type UploadSource = {
@@ -32,7 +32,7 @@ export type UploadSource = {
   /** Total size in bytes. */
   readonly size: number;
   /** Reads the bytes for one range without requiring the whole file to be held in memory. */
-  read(range: ChunkRange): Promise<TransportRequestBody>;
+  read(range: ChunkRange): Promise<UploadBody>;
 };
 
 /** Per-upload overrides. Anything omitted here falls back to the {@link Uploader}'s configuration. */
@@ -43,6 +43,33 @@ export type UploadOptions = {
   provider?: StorageProvider;
   /** Destination URL for a single-request (non-multipart) transfer. Required when no `provider` applies. */
   url?: string;
+  /**
+   * HTTP method for a single-request (non-multipart) transfer. Defaults to `"POST"` when
+   * {@link UploadOptions.fields} is set and to `"PUT"` otherwise. Ignored when a `provider` applies.
+   */
+  method?: "PUT" | "POST";
+  /**
+   * Form fields for a single-request upload sent as `multipart/form-data` — e.g. the signed
+   * `fields` an S3 presigned POST (`createPresignedPost`) returns. When set, the file is sent as a
+   * `FormData` body with every field appended first, in insertion order, and the file appended
+   * last (S3 ignores anything after the file field). Requires `method` to be `"POST"` (the
+   * default when `fields` is set). Ignored when a `provider` applies.
+   *
+   * Retrying with the same fields is valid while the signed policy has not expired; a `403`
+   * (e.g. `EntityTooLarge`, `AccessDenied`) fails with a non-retryable {@link HttpError} whose
+   * `body` holds the provider's error document.
+   *
+   * @example
+   * ```ts
+   * uploader.add({
+   *   source: { fileId: file.name, size: file.size, read: async () => file },
+   *   options: { url: presigned.url, fields: presigned.fields },
+   * });
+   * ```
+   */
+  fields?: Readonly<Record<string, string>>;
+  /** Name of the form field holding the file when {@link UploadOptions.fields} is set. Defaults to `"file"`. */
+  fileFieldName?: string;
   /** Higher values are scheduled before lower ones. Defaults to 0. */
   priority?: number;
   signal?: AbortSignal;
@@ -97,6 +124,54 @@ export type UploadHandle = Upload & {
 
 function toError(caught: unknown): Error {
   return caught instanceof Error ? caught : new Error(String(caught));
+}
+
+const DEFAULT_FILE_FIELD_NAME = "file";
+
+/**
+ * Builds the `multipart/form-data` body for a form upload: every field first, in insertion order,
+ * then the file last under `fileFieldName`.
+ */
+function buildFormBody(
+  fields: Readonly<Record<string, string>>,
+  fileFieldName: string,
+  body: UploadBody,
+  fileId: string,
+): FormData {
+  if (typeof FormData === "undefined") {
+    throw new UploadValidationError(
+      "`fields` requires a global `FormData` implementation, which this runtime does not provide.",
+      {
+        fileId,
+      },
+    );
+  }
+  const form = new FormData();
+  for (const [name, value] of Object.entries(fields)) {
+    form.append(name, value);
+  }
+
+  let file: Blob;
+  if (body instanceof Blob) {
+    file = body;
+  } else if (typeof body === "string" || body instanceof ArrayBuffer) {
+    file = new Blob([
+      body,
+    ]);
+  } else {
+    // Copy into a plain-`ArrayBuffer`-backed view: `BlobPart` rejects `SharedArrayBuffer` views.
+    const bytes = new Uint8Array(body.byteLength);
+    bytes.set(new Uint8Array(body.buffer, body.byteOffset, body.byteLength));
+    file = new Blob([
+      bytes,
+    ]);
+  }
+  const fileName =
+    "name" in file && typeof file.name === "string" && file.name !== ""
+      ? file.name
+      : fileId;
+  form.append(fileFieldName, file, fileName);
+  return form;
 }
 
 /** Creates a single-file {@link UploadHandle}, wiring `source`/`options` against `dependencies`. */
@@ -190,36 +265,79 @@ export function createUpload(
       size: source.size,
       start: 0,
     };
-    const body = await source.read(whole);
+    const { fields } = options;
+    const method = options.method ?? (fields !== undefined ? "POST" : "PUT");
+    if (fields !== undefined && method !== "POST") {
+      throw new UploadValidationError(
+        '`fields` can only be sent with `method: "POST"`.',
+        {
+          fileId: source.fileId,
+        },
+      );
+    }
 
-    const response = await withRetry(async () => {
+    const fileBody = await source.read(whole);
+    const body =
+      fields !== undefined
+        ? buildFormBody(
+            fields,
+            options.fileFieldName ?? DEFAULT_FILE_FIELD_NAME,
+            fileBody,
+            source.fileId,
+          )
+        : fileBody;
+
+    await withRetry(async () => {
       await waitIfPaused();
       assertNotAborted();
-      return activeTransport.send({
+      const response = await activeTransport.send({
         body,
-        method: "PUT",
+        method,
         onProgress: (event) => {
+          // A form body also carries the fields and multipart boundaries, so the transport's
+          // byte counts exceed the file's size: report progress relative to the file instead.
+          const loadedBytes =
+            fields === undefined
+              ? event.loadedBytes
+              : event.totalBytes > 0
+                ? Math.min(
+                    source.size,
+                    Math.round(
+                      (event.loadedBytes / event.totalBytes) * source.size,
+                    ),
+                  )
+                : 0;
+          const totalBytes =
+            fields === undefined ? event.totalBytes : source.size;
           const fileProgress = progress.update(
             source.fileId,
-            event.loadedBytes,
-            event.totalBytes,
+            loadedBytes,
+            totalBytes,
           );
           emitter.emit("progress", fileProgress);
         },
         signal: controller.signal,
         url,
       });
-    });
 
-    if (response.status < 200 || response.status >= 300) {
-      throw new HttpError(
-        response.status,
-        `Upload request failed with status ${response.status}.`,
-        {
-          fileId: source.fileId,
-        },
-      );
-    }
+      // Checked inside the retry loop so a transient 5xx/429 is retried, while a permanent status
+      // (e.g. a presigned POST's 403 `EntityTooLarge`/`AccessDenied`) fails immediately.
+      if (response.status < 200 || response.status >= 300) {
+        throw new HttpError(
+          response.status,
+          `Upload request failed with status ${response.status}.`,
+          {
+            ...(response.body !== ""
+              ? {
+                  body: response.body,
+                }
+              : {}),
+            fileId: source.fileId,
+          },
+        );
+      }
+      return response;
+    });
 
     progress.update(source.fileId, source.size, source.size);
     return {

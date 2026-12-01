@@ -1,6 +1,6 @@
 import type { ChecksumComputer } from "./checksum.js";
 import type { ChunkRange } from "./chunking.js";
-import type { TransportRequestBody, UploadTransport } from "./transport.js";
+import type { UploadBody, UploadTransport } from "./transport.js";
 
 /** The result of {@link StorageProvider.create}. */
 export type ProviderCreateResult = {
@@ -64,7 +64,7 @@ export type StorageProvider = {
   uploadPart(
     providerUploadId: string,
     chunk: ChunkRange,
-    body: TransportRequestBody,
+    body: UploadBody,
     context: StorageProviderContext,
   ): Promise<ProviderPartResult>;
   complete(
