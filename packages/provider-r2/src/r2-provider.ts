@@ -8,8 +8,8 @@ import {
   type ProviderResumeState,
   type StorageProvider,
   type StorageProviderContext,
-  type TransportRequestBody,
   type TransportResponse,
+  type UploadBody,
   type UploadTransport,
   UploadValidationError,
 } from "@upflowi/core";
@@ -38,8 +38,8 @@ function assertSupportedChecksumAlgorithm(
   }
 }
 
-/** Reads the full byte content of a {@link TransportRequestBody}, regardless of its concrete shape. */
-async function toArrayBuffer(body: TransportRequestBody): Promise<ArrayBuffer> {
+/** Reads the full byte content of a {@link UploadBody}, regardless of its concrete shape. */
+async function toArrayBuffer(body: UploadBody): Promise<ArrayBuffer> {
   if (typeof body === "string") {
     return new TextEncoder().encode(body).buffer as ArrayBuffer;
   }
@@ -361,7 +361,7 @@ export function createR2Provider(config: R2ProviderConfig): StorageProvider {
     async uploadPart(
       providerUploadId: string,
       chunk: ChunkRange,
-      body: TransportRequestBody,
+      body: UploadBody,
       context: StorageProviderContext,
     ): Promise<ProviderPartResult> {
       const transport = requireTransport(context);

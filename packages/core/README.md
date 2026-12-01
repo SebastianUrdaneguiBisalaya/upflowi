@@ -30,6 +30,19 @@ upload.on("progress", (progress) => console.log(`${progress.percent.toFixed(1)}%
 uploader.start();
 ```
 
+### Presigned POST (form upload)
+
+For a single-request upload signed as an S3 presigned POST (`createPresignedPost`), pass the signed `fields`: core sends a `multipart/form-data` `POST` with every field first and the file last, so the bucket enforces the policy's size/type limits itself.
+
+```ts
+uploader.add({
+  source: { fileId: file.name, size: file.size, read: async () => file },
+  options: { url: presigned.url, method: "POST", fields: presigned.fields },
+});
+```
+
+A `403` fails as a non-retryable `HttpError` with S3's XML error in `error.body`; `fileFieldName` (default `"file"`) renames the file field. Without `fields`, the upload stays a raw-body `PUT`.
+
 ## What's in this package
 
 - `createUploader(config)` — the factory that builds an `Uploader`: `add`/`addMany`, `start`/`pause`/`resume`/`cancel`, `on`, and queue introspection.

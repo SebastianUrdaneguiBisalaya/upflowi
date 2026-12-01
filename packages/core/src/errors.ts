@@ -66,17 +66,25 @@ export class NetworkError extends UploadError {
   }
 }
 
+/** Options for {@link HttpError}. */
+export type HttpErrorOptions = UploadErrorOptions & {
+  /**
+   * The raw response body, when one was received — e.g. the XML error document S3 returns for a
+   * rejected presigned POST (`EntityTooLarge`, `AccessDenied`, ...). Kept for debugging.
+   */
+  body?: string;
+};
+
 /** A non-2xx HTTP response was received. Retryable for 5xx and 429, permanent otherwise. */
 export class HttpError extends UploadError {
   readonly status: number;
+  /** The raw response body, if the failing response carried one. */
+  readonly body: string | undefined;
 
-  constructor(
-    status: number,
-    message: string,
-    options: UploadErrorOptions = {},
-  ) {
+  constructor(status: number, message: string, options: HttpErrorOptions = {}) {
     super("HTTP_ERROR", message, status >= 500 || status === 429, options);
     this.status = status;
+    this.body = options.body;
   }
 }
 

@@ -6,6 +6,7 @@
 export type { ChecksumAlgorithm, ChecksumComputer } from "./checksum.js";
 export type { ChunkPlan, ChunkRange } from "./chunking.js";
 export type {
+  HttpErrorOptions,
   ProviderErrorOptions,
   RetryExhaustedErrorOptions,
   UploadErrorCode,
@@ -53,6 +54,7 @@ export type {
   TransportRequest,
   TransportRequestBody,
   TransportResponse,
+  UploadBody,
   UploadTransport,
 } from "./transport.js";
 export type {

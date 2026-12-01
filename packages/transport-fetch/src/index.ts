@@ -13,9 +13,30 @@ export type FetchTransportConfig = {
   fetch?: typeof fetch;
 };
 
+function isFormData(body: TransportRequest["body"]): body is FormData {
+  return typeof FormData !== "undefined" && body instanceof FormData;
+}
+
+/**
+ * Approximates a `FormData` body's size as the sum of its field values and file sizes. The real
+ * wire size also includes multipart boundaries and part headers, which only the runtime knows.
+ */
+function computeFormDataSize(form: FormData): number {
+  const encoder = new TextEncoder();
+  let size = 0;
+  form.forEach((value) => {
+    size +=
+      typeof value === "string" ? encoder.encode(value).byteLength : value.size;
+  });
+  return size;
+}
+
 function computeBodySize(body: TransportRequest["body"]): number {
   if (body === undefined) {
     return 0;
+  }
+  if (isFormData(body)) {
+    return computeFormDataSize(body);
   }
   if (typeof body === "string") {
     return new TextEncoder().encode(body).byteLength;
@@ -33,20 +54,38 @@ function computeBodySize(body: TransportRequest["body"]): number {
  * Normalizes a {@link TransportRequest} body into a `fetch`-safe `BodyInit`. `ArrayBufferView` is
  * copied into a fresh `Uint8Array` backed by a plain `ArrayBuffer`, since `TransportRequestBody`
  * allows any `ArrayBufferView` (including one backed by a `SharedArrayBuffer`), which `fetch`'s
- * `BodyInit` does not accept.
+ * `BodyInit` does not accept. `FormData` is passed through untouched so the runtime sets
+ * `Content-Type` with its multipart boundary.
  */
 function toBodyInit(body: TransportRequest["body"]): BodyInit | undefined {
   if (
     body === undefined ||
     typeof body === "string" ||
     body instanceof Blob ||
-    body instanceof ArrayBuffer
+    body instanceof ArrayBuffer ||
+    isFormData(body)
   ) {
     return body;
   }
   const bytes = new Uint8Array(body.byteLength);
   bytes.set(new Uint8Array(body.buffer, body.byteOffset, body.byteLength));
   return bytes;
+}
+
+/** Drops any `Content-Type` header, so a FormData body keeps the runtime-generated boundary. */
+function withoutContentType(
+  headers: TransportRequest["headers"],
+): Record<string, string> | undefined {
+  if (headers === undefined) {
+    return undefined;
+  }
+  const filtered: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== "content-type") {
+      filtered[key] = value;
+    }
+  }
+  return filtered;
 }
 
 function normalizeHeaders(headers: Headers): Record<string, string> {
@@ -93,6 +132,9 @@ export function createFetchTransport(
       let response: Response;
       try {
         const body = toBodyInit(request.body);
+        const headers = isFormData(request.body)
+          ? withoutContentType(request.headers)
+          : request.headers;
         response = await fetchImpl(request.url, {
           method: request.method,
           ...(body !== undefined
@@ -100,9 +142,9 @@ export function createFetchTransport(
                 body,
               }
             : {}),
-          ...(request.headers !== undefined
+          ...(headers !== undefined
             ? {
-                headers: request.headers,
+                headers,
               }
             : {}),
           ...(request.signal !== undefined

@@ -124,6 +124,9 @@ type AddFileInput = {
     transport?: UploadTransport;   // override the uploader-level transport
     provider?: StorageProvider;    // override the uploader-level provider
     url?: string;                  // destination, only for no-provider transfers
+    method?: "PUT" | "POST";       // no-provider only; "POST" when fields is set, else "PUT"
+    fields?: Record<string, string>; // presigned POST form fields, sent before the file
+    fileFieldName?: string;        // form field holding the file; default "file"
     priority?: number;             // higher runs before lower; default 0
     signal?: AbortSignal;          // cancel this file via a native AbortSignal
     chunkSize?: number;            // override the uploader-level chunk size
@@ -383,7 +386,8 @@ upload.on("failed", ({ error }) => {
   } else if (error instanceof ProviderError) {
     // the provider/backend rejected the operation — error.providerCode
   } else if (error instanceof HttpError) {
-    // a non-2xx response was received — error.status: number
+    // a non-2xx response was received — error.status: number,
+    // error.body: string | undefined (e.g. S3's XML error document)
   } else if (error instanceof NetworkError) {
     // no response was received at all (DNS, TCP reset, offline)
   } else if (error instanceof UploadValidationError) {
@@ -451,6 +455,39 @@ type PresignedUrlOperation =
       'One StorageProvider interface, three official implementations. S3 and R2 never see your cloud credentials — every request goes through a presigned URL your own backend signs and hands back via getPresignedUrl. provider-http instead talks to your own already-trusted backend directly, so sending your own auth via getHeaders is expected. No provider is required at all for a single small file transferred as one request — pass options.url instead (see "the three calls every integration makes", above).',
     id: "providers",
     title: "S3, R2, or your own backend — same interface",
+  },
+  {
+    category: "Providers",
+    code: `// No provider: an S3 presigned POST is a single form request.
+// Your backend signs it with createPresignedPost (@aws-sdk/s3-presigned-post),
+// e.g. with ["content-length-range", 1, 5 * 1024 * 1024] in its Conditions,
+// and returns { url, fields }.
+import { createUploader, HttpError } from "@upflowi/core";
+import { createXhrTransport } from "@upflowi/transport-xhr";
+
+const uploader = createUploader({ transport: createXhrTransport() });
+
+const upload = uploader.add({
+  source: { fileId: file.name, size: file.size, read: async () => file },
+  options: {
+    url: presigned.url,       // the bucket URL
+    method: "POST",           // the default when fields is set
+    fields: presigned.fields, // every field is appended first, in order,
+                              // then the file last, under "file"
+  },
+});
+
+upload.on("progress", (p) => setPercent(p.percent));
+upload.on("failed", ({ error }) => {
+  if (error instanceof HttpError && error.status === 403) {
+    console.error(error.body); // <Code>EntityTooLarge</Code>, AccessDenied, ...
+  }
+});
+uploader.start();`,
+    description:
+      "When the bucket itself should enforce limits — a content-length-range, an exact Content-Type — sign a presigned POST instead of a presigned PUT and pass its fields to add(). Core builds a multipart/form-data body (fields first, file last, since S3 ignores anything after the file) and sends it with POST; the transport never sets Content-Type, so the browser adds the boundary, and transport-xhr keeps reporting real progress. Any 2xx counts as success (S3 answers 204 by default). A 403 fails immediately as a non-retryable HttpError with S3's XML in error.body; a 5xx or 429 is retried with the same fields while the policy hasn't expired. fields only apply to single-request uploads — multipart through a provider is unchanged.",
+    id: "presigned-post",
+    title: "S3 presigned POST: let the bucket enforce size and type",
   },
   {
     category: "Compatibility",

@@ -291,3 +291,58 @@ describe("createXhrTransport", () => {
     expect(fake.sentBody).toBeUndefined();
   });
 });
+
+describe("createXhrTransport — FormData bodies", () => {
+  it("sends FormData untouched, never sets Content-Type, and still reports progress", async () => {
+    const fake = new FakeXhr();
+    const transport = createXhrTransport({
+      createXhr: () => asXhr(fake),
+    });
+    const form = new FormData();
+    form.append("key", "uploads/a.png");
+    form.append(
+      "file",
+      new Blob([
+        "abc",
+      ]),
+      "a.png",
+    );
+
+    const events: Array<{
+      loadedBytes: number;
+      totalBytes: number;
+    }> = [];
+    const promise = transport.send({
+      body: form,
+      headers: {
+        "Content-Type": "multipart/form-data",
+        "x-custom": "1",
+      },
+      method: "POST",
+      onProgress: (event) => events.push(event),
+      url: "https://bucket.example.test/",
+    });
+
+    expect(fake.method).toBe("POST");
+    expect(fake.sentBody).toBe(form);
+    expect(fake.requestHeaders).toEqual({
+      "x-custom": "1",
+    });
+
+    fake.upload.emitProgress({
+      lengthComputable: true,
+      loaded: 120,
+      total: 240,
+    });
+    fake.respond(204, "");
+    const response = await promise;
+
+    expect(response.status).toBe(204);
+    expect(events).toEqual([
+      {
+        loadedBytes: 120,
+        totalBytes: 240,
+      },
+    ]);
+  });
+});

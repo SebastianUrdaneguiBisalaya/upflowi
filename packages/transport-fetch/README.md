@@ -22,6 +22,8 @@ const uploader = createUploader({
 
 A non-2xx HTTP response is returned as a normal response object, not thrown — `@upflowi/core` decides what counts as a failure. Only network failures and aborts are thrown, as `NetworkError` and `AbortError` respectively.
 
+A `FormData` body (what core sends for an S3 presigned POST via `UploadOptions.fields`) is passed straight to `fetch` without a `Content-Type` header, so the runtime adds the multipart boundary.
+
 ## Peer dependency
 
 Requires `@upflowi/core` as a peer dependency — install both.

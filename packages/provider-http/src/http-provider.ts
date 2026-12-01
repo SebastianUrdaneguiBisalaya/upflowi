@@ -8,15 +8,15 @@ import {
   type ProviderResumeState,
   type StorageProvider,
   type StorageProviderContext,
-  type TransportRequestBody,
   type TransportResponse,
+  type UploadBody,
   type UploadTransport,
   UploadValidationError,
 } from "@upflowi/core";
 import { isRecord, parseJson, readNumber, readString } from "./json.js";
 
-/** Reads the full byte content of a {@link TransportRequestBody}, regardless of its concrete shape. */
-async function toArrayBuffer(body: TransportRequestBody): Promise<ArrayBuffer> {
+/** Reads the full byte content of a {@link UploadBody}, regardless of its concrete shape. */
+async function toArrayBuffer(body: UploadBody): Promise<ArrayBuffer> {
   if (typeof body === "string") {
     return new TextEncoder().encode(body).buffer as ArrayBuffer;
   }
@@ -41,7 +41,7 @@ async function toArrayBuffer(body: TransportRequestBody): Promise<ArrayBuffer> {
  */
 async function computeChecksumHeaders(
   checksum: ChecksumComputer | undefined,
-  body: TransportRequestBody,
+  body: UploadBody,
 ): Promise<Record<string, string>> {
   if (!checksum) {
     return {};
@@ -322,7 +322,7 @@ export function createHttpProvider(
     async uploadPart(
       providerUploadId: string,
       chunk: ChunkRange,
-      body: TransportRequestBody,
+      body: UploadBody,
       context: StorageProviderContext,
     ): Promise<ProviderPartResult> {
       const transport = requireTransport(context);
