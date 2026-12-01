@@ -49,6 +49,7 @@ This is a `pnpm` workspace: install only what you need.
 | `@upflowi/provider-http`       | Multipart uploads to **your own backend** (a VPS, an internal API — anything that isn't S3/R2-compatible) over a small JSON-over-HTTP convention you implement server-side. |
 | `@upflowi/store-memory`        | In-memory `UploadStore` — resume state for the lifetime of the process. Good for tests and short-lived scripts. |
 | `@upflowi/store-indexeddb`     | Browser `UploadStore` backed by IndexedDB — resume state survives a page reload or a crashed tab. |
+| `@upflowi/react`               | Headless React adapter: an app-wide upload store plus hooks (`UploadProvider`, `useUploads`, `useUploadActions`, ...) that keep uploads running across client-side navigations. No UI. |
 
 You always need `@upflowi/core` plus one transport. A provider is only required for multipart transfers — a single small file can be uploaded with just a transport and a destination `url` (see below).
 
